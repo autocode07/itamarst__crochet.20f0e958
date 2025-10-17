@@ -1,0 +1,18 @@
+*.py[cod]
+
+# Unit test / coverage reports
+.coverage
+_trial_temp
+
+# Editor files
+*~
+
+# Distribution
+dist
+crochet.egg-info
+MANIFEST
+
+# Documentation
+docs/_build
+
+build/

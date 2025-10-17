@@ -1,0 +1,26 @@
+language: python
+
+env:
+  # Oldest supported version:
+  - TWISTED=Twisted==16.0
+  # Latest Twisted:
+  - TWISTED=Twisted
+
+python:
+  - 2.7
+  - 3.4
+  - 3.5
+  - 3.6
+  - pypy
+
+install:
+  - python setup.py --version
+  - pip install -q $TWISTED pyflakes
+  - python setup.py -q install
+
+script:
+  - trial crochet.tests
+  - pyflakes crochet
+
+notifications:
+  email: false
