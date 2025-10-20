@@ -461,15 +461,14 @@ class EventLoop(object):
         def decorator(function):
             @wraps(function)
             def wrapper(*args, **kwargs):
-                @self.run_in_reactor
-                def run():
-                    return function(*args, **kwargs)
-                eventual_result = run()
-                try:
-                    return eventual_result.wait(timeout)
-                except TimeoutError:
-                    eventual_result.cancel()
-                    raise
+                def runs_in_reactor(result, args, kwargs):
+                    d = maybeDeferred(function, *args, **kwargs)
+                    result._connect_deferred(d)
+
+                result = EventualResult(None, self._reactor)
+                self._registry.register(result)
+                self._reactor.callFromThread(runs_in_reactor, result, args, kwargs)
+                return result.wait(timeout)
             wrapper.wrapped_function = function
             return wrapper
         return decorator
