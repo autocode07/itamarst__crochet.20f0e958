@@ -96,7 +96,7 @@ class ResultRegistry(object):
             result._set_result(Failure(ReactorStopped()))
 
 
-class EventualResult(object):
+class EventualResult():
     """
     A blocking interface to Deferred results.
 
