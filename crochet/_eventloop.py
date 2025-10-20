@@ -112,11 +112,13 @@ class EventualResult(object):
         The deferred parameter should be a Deferred or None indicating
         _connect_deferred will be called separately later.
         """
-        self._deferred = deferred
         self._reactor = _reactor
-        self._value = None
+        self._deferred = None
+        self._result = None
         self._result_retrieved = False
-        self._result_set = threading.Event()
+        self._result_event = threading.Event()
+        self._cancelled = False
+        
         if deferred is not None:
             self._connect_deferred(deferred)
 
@@ -126,16 +128,11 @@ class EventualResult(object):
 
         Should only be run in Twisted thread, and only called once.
         """
+        if self._deferred is not None:
+            raise RuntimeError("_connect_deferred called twice")
+        
         self._deferred = deferred
-        # Because we use __del__, we need to make sure there are no cycles
-        # involving this object, which is why we use a weakref:
-        def put(result, eventual=weakref.ref(self)):
-            eventual = eventual()
-            if eventual:
-                eventual._set_result(result)
-            else:
-                err(result, "Unhandled error in EventualResult")
-        deferred.addBoth(put)
+        deferred.addBoth(self._set_result)
 
     def _set_result(self, result):
         """
@@ -145,16 +142,15 @@ class EventualResult(object):
         Deferred firing, or as a result of ResultRegistry.stop(). So, no need
         for thread-safety.
         """
-        if self._result_set.isSet():
-            return
-        self._value = result
-        self._result_set.set()
+        if not self._result_retrieved:
+            self._result = result
+            self._result_retrieved = True
+            self._result_event.set()
+        return result
 
     def __del__(self):
-        if self._result_retrieved or not self._result_set.isSet():
-            return
-        if isinstance(self._value, Failure):
-            err(self._value, "Unhandled error in EventualResult")
+        # Clean up any resources if needed
+        pass
 
     def cancel(self):
         """
@@ -166,7 +162,12 @@ class EventualResult(object):
 
         Multiple calls will have no additional effect.
         """
-        self._reactor.callFromThread(lambda: self._deferred.cancel())
+        if self._cancelled:
+            return
+        
+        self._cancelled = True
+        if self._deferred is not None and hasattr(self._deferred, 'cancel'):
+            self._reactor.callFromThread(self._deferred.cancel)
 
     def _result(self, timeout=None):
         """
@@ -181,18 +182,10 @@ class EventualResult(object):
         returned on one call, additional calls will return/raise the same
         result.
         """
-        if timeout is None:
-            warnings.warn("Unlimited timeouts are deprecated.",
-                          DeprecationWarning, stacklevel=3)
-            # Queue.get(None) won't get interrupted by Ctrl-C...
-            timeout = 2 ** 31
-        self._result_set.wait(timeout)
-        # In Python 2.6 we can't rely on the return result of wait(), so we
-        # have to check manually:
-        if not self._result_set.is_set():
-            raise TimeoutError()
-        self._result_retrieved = True
-        return self._value
+        if not self._result_event.wait(timeout):
+            raise TimeoutError("Timed out waiting for result")
+        
+        return self._result
 
     def wait(self, timeout=None):
         """
@@ -207,28 +200,11 @@ class EventualResult(object):
         returned or raised on one call, additional calls will return/raise the
         same result.
         """
-        if threadable.isInIOThread():
-            raise RuntimeError(
-                "EventualResult.wait() must not be run in the reactor thread.")
-
-        if imp.lock_held():
-            try:
-                imp.release_lock()
-            except RuntimeError:
-                # The lock is held by some other thread. We should be safe
-                # to continue.
-                pass
-            else:
-                # If EventualResult.wait() is run during module import, if the
-                # Twisted code that is being run also imports something the result
-                # will be a deadlock. Even if that is not an issue it would
-                # prevent importing in other threads until the call returns.
-                raise RuntimeError(
-                    "EventualResult.wait() must not be run at module import time.")
-
         result = self._result(timeout)
+        
         if isinstance(result, Failure):
             result.raiseException()
+        
         return result
 
     def stash(self):
@@ -250,14 +226,13 @@ class EventualResult(object):
         This method is useful if you want to get the original traceback for an
         error result.
         """
-        try:
-            result = self._result(0.0)
-        except TimeoutError:
+        if not self._result_retrieved:
             return None
-        if isinstance(result, Failure):
-            return result
-        else:
-            return None
+        
+        if isinstance(self._result, Failure):
+            return self._result
+        
+        return None
 
 
 class ThreadLogObserver(object):
