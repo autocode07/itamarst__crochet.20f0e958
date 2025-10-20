@@ -107,6 +107,12 @@ class EventualResult(object):
     decorated with @run_in_reactor.
     """
 
+    def __del__(self):
+        if self._result_retrieved or not self._result_set.isSet():
+            return
+        if isinstance(self._value, Failure):
+            err(self._value, "Unhandled error in EventualResult")
+
     def __init__(self, deferred, _reactor):
         """
         The deferred parameter should be a Deferred or None indicating
@@ -120,41 +126,14 @@ class EventualResult(object):
         if deferred is not None:
             self._connect_deferred(deferred)
 
-    def _connect_deferred(self, deferred):
+    def stash(self):
         """
-        Hook up the Deferred that that this will be the result of.
+        Store the EventualResult in memory for later retrieval.
 
-        Should only be run in Twisted thread, and only called once.
+        Returns a integer uid which can be passed to crochet.retrieve_result()
+        to retrieve the instance later on.
         """
-        self._deferred = deferred
-        # Because we use __del__, we need to make sure there are no cycles
-        # involving this object, which is why we use a weakref:
-        def put(result, eventual=weakref.ref(self)):
-            eventual = eventual()
-            if eventual:
-                eventual._set_result(result)
-            else:
-                err(result, "Unhandled error in EventualResult")
-        deferred.addBoth(put)
-
-    def _set_result(self, result):
-        """
-        Set the result of the EventualResult, if not already set.
-
-        This can only happen in the reactor thread, either as a result of
-        Deferred firing, or as a result of ResultRegistry.stop(). So, no need
-        for thread-safety.
-        """
-        if self._result_set.isSet():
-            return
-        self._value = result
-        self._result_set.set()
-
-    def __del__(self):
-        if self._result_retrieved or not self._result_set.isSet():
-            return
-        if isinstance(self._value, Failure):
-            err(self._value, "Unhandled error in EventualResult")
+        return _store.store(self)
 
     def cancel(self):
         """
@@ -194,6 +173,55 @@ class EventualResult(object):
         self._result_retrieved = True
         return self._value
 
+    def original_failure(self):
+        """
+        Return the underlying Failure object, if the result is an error.
+
+        If no result is yet available, or the result was not an error, None is
+        returned.
+
+        This method is useful if you want to get the original traceback for an
+        error result.
+        """
+        try:
+            result = self._result(0.0)
+        except TimeoutError:
+            return None
+        if isinstance(result, Failure):
+            return result
+        else:
+            return None
+
+    def _connect_deferred(self, deferred):
+        """
+        Hook up the Deferred that that this will be the result of.
+
+        Should only be run in Twisted thread, and only called once.
+        """
+        self._deferred = deferred
+        # Because we use __del__, we need to make sure there are no cycles
+        # involving this object, which is why we use a weakref:
+        def put(result, eventual=weakref.ref(self)):
+            eventual = eventual()
+            if eventual:
+                eventual._set_result(result)
+            else:
+                err(result, "Unhandled error in EventualResult")
+        deferred.addBoth(put)
+
+    def _set_result(self, result):
+        """
+        Set the result of the EventualResult, if not already set.
+
+        This can only happen in the reactor thread, either as a result of
+        Deferred firing, or as a result of ResultRegistry.stop(). So, no need
+        for thread-safety.
+        """
+        if self._result_set.isSet():
+            return
+        self._value = result
+        self._result_set.set()
+
     def wait(self, timeout=None):
         """
         Return the result, or throw the exception if result is a failure.
@@ -230,34 +258,6 @@ class EventualResult(object):
         if isinstance(result, Failure):
             result.raiseException()
         return result
-
-    def stash(self):
-        """
-        Store the EventualResult in memory for later retrieval.
-
-        Returns a integer uid which can be passed to crochet.retrieve_result()
-        to retrieve the instance later on.
-        """
-        return _store.store(self)
-
-    def original_failure(self):
-        """
-        Return the underlying Failure object, if the result is an error.
-
-        If no result is yet available, or the result was not an error, None is
-        returned.
-
-        This method is useful if you want to get the original traceback for an
-        error result.
-        """
-        try:
-            result = self._result(0.0)
-        except TimeoutError:
-            return None
-        if isinstance(result, Failure):
-            return result
-        else:
-            return None
 
 
 class ThreadLogObserver(object):
